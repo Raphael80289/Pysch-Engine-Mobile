@@ -1,31 +1,43 @@
 package states;
 
-import flixel.FlxObject;
-import flixel.addons.transition.FlxTransitionableState;
+import flixel.addons.display.FlxBackdrop;
+import flixel.math.FlxRect;
 import flixel.effects.FlxFlicker;
-import lime.app.Application;
-import states.editors.MasterEditorMenu;
+import openfl.display.BlendMode;
 import options.OptionsState;
+import backend.Song;
+import states.editors.MasterEditorMenu;
 
 class MainMenuState extends MusicBeatState
 {
-	public static var psychEngineVersion:String = '0.7.3'; // This is also used for Discord RPC
+	public static var psychEngineVersion:String = '0.7.3';
 	public static var curSelected:Int = 0;
 
-	var menuItems:FlxTypedGroup<FlxSprite>;
+	// ordem no disco (de cima para baixo)
+	var items:Array<String> = ['start', 'computer', 'gallery', 'credits', 'options'];
 
-	var optionShit:Array<String> = [
-		'story_mode',
-		'freeplay',
-		#if MODS_ALLOWED 'mods', #end
-		#if ACHIEVEMENTS_ALLOWED 'awards', #end
-		'credits',
-		#if !switch 'donate', #end
-		'options'
-	];
+	// ajustes de posição
+	static inline var DISC_X:Float = 1290;
+	static inline var DISC_Y:Float = 360;
+	static inline var RADIUS:Float = 290;
+	static inline var STEP:Float = 35; // graus entre os botões
+	static inline var VIEW_X:Float = 28;
+	static inline var VIEW_W:Float = 622;
 
-	var magenta:FlxSprite;
-	var camFollow:FlxObject;
+	var disc:FlxSprite;
+	var arrow:FlxSprite;
+	var staticFx:FlxSprite;
+	var buttons:Array<FlxSprite> = [];
+	var previews:Map<String, FlxSprite> = new Map();
+
+	// EDITE OS CRÉDITOS AQUI
+	static inline var CREDITOS:String = 'CRÉDITOS\n\nSeu nome - Criador\nNome 2 - Arte\nNome 3 - Música';
+	var creditsGroup:FlxTypedGroup<FlxSprite>;
+	var target:Int = 0;
+	var shown:Float = 0;
+	var confirmed:Bool = false;
+	var touchStartY:Float = 0;
+	var swiped:Bool = false;
 
 	override function create()
 	{
@@ -34,205 +46,293 @@ class MainMenuState extends MusicBeatState
 		#end
 		Mods.loadTopMod();
 
-		#if DISCORD_ALLOWED
-		// Updating Discord Rich Presence
-		DiscordClient.changePresence("In the Menus", null);
-		#end
-
-		transIn = FlxTransitionableState.defaultTransIn;
-		transOut = FlxTransitionableState.defaultTransOut;
-
 		persistentUpdate = persistentDraw = true;
+		target = curSelected;
+		shown = target;
 
-		var yScroll:Float = Math.max(0.25 - (0.05 * (optionShit.length - 4)), 0.1);
-		var bg:FlxSprite = new FlxSprite(-80).loadGraphic(Paths.image('menuBG'));
-		bg.antialiasing = ClientPrefs.data.antialiasing;
-		bg.scrollFactor.set(0, yScroll);
-		bg.setGraphicSize(Std.int(bg.width * 1.175));
+		FlxG.sound.playMusic(Paths.music('menu'));
+
+		var bg = image('background', 0, 0);
+		bg.setGraphicSize(FlxG.width);
 		bg.updateHitbox();
 		bg.screenCenter();
 		add(bg);
 
-		camFollow = new FlxObject(0, 0, 1, 1);
-		add(camFollow);
+		add(new FlxSprite(VIEW_X, 0).makeGraphic(Std.int(VIEW_W), FlxG.height, FlxColor.BLACK));
 
-		magenta = new FlxSprite(-80).loadGraphic(Paths.image('menuDesat'));
-		magenta.antialiasing = ClientPrefs.data.antialiasing;
-		magenta.scrollFactor.set(0, yScroll);
-		magenta.setGraphicSize(Std.int(magenta.width * 1.175));
-		magenta.updateHitbox();
-		magenta.screenCenter();
-		magenta.visible = false;
-		magenta.color = 0xFFfd719b;
-		add(magenta);
-
-		menuItems = new FlxTypedGroup<FlxSprite>();
-		add(menuItems);
-
-		for (i in 0...optionShit.length)
+		for (id in ['start', 'options', 'credits'])
 		{
-			var offset:Float = 108 - (Math.max(optionShit.length, 4) - 4) * 80;
-			var menuItem:FlxSprite = new FlxSprite(0, (i * 140) + offset);
-			menuItem.antialiasing = ClientPrefs.data.antialiasing;
-			menuItem.frames = Paths.getSparrowAtlas('mainmenu/menu_' + optionShit[i]);
-			menuItem.animation.addByPrefix('idle', optionShit[i] + " basic", 24);
-			menuItem.animation.addByPrefix('selected', optionShit[i] + " white", 24);
-			menuItem.animation.play('idle');
-			menuItems.add(menuItem);
-			var scr:Float = (optionShit.length - 4) * 0.135;
-			if (optionShit.length < 6)
-				scr = 0;
-			menuItem.scrollFactor.set(0, scr);
-			menuItem.updateHitbox();
-			menuItem.screenCenter(X);
+			var p = image('pv_' + id, VIEW_X, 0);
+			previews.set(id, p);
+			add(p);
 		}
 
-		var psychVer:FlxText = new FlxText(12, FlxG.height - 44, 0, "Psych Engine v" + psychEngineVersion, 12);
-		psychVer.scrollFactor.set();
-		psychVer.setFormat(Paths.font("vcr.ttf"), 16, FlxColor.WHITE, LEFT, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
-		add(psychVer);
-		var fnfVer:FlxText = new FlxText(12, FlxG.height - 24, 0, "Friday Night Funkin' v0.2.8", 12);
-		fnfVer.scrollFactor.set();
-		fnfVer.setFormat(Paths.font("vcr.ttf"), 16, FlxColor.WHITE, LEFT, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
-		add(fnfVer);
-		changeItem();
+		staticFx = new FlxSprite(VIEW_X, 0);
+		staticFx.frames = Paths.getSparrowAtlas('irida/previewstatic');
+		staticFx.animation.addByPrefix('idle', 'Static instance 1', 24, true);
+		staticFx.animation.play('idle');
+		staticFx.setGraphicSize(Std.int(VIEW_W), FlxG.height);
+		staticFx.updateHitbox();
+		staticFx.blend = BlendMode.ADD;
+		add(staticFx);
 
-		#if ACHIEVEMENTS_ALLOWED
-		// Unlocks "Freaky on a Friday Night" achievement if it's a Friday and between 18:00 PM and 23:59 PM
-		var leDate = Date.now();
-		if (leDate.getDay() == 5 && leDate.getHours() >= 18)
-			Achievements.unlock('friday_night_play');
+		var glass = image('previewglass', VIEW_X, 0);
+		glass.setGraphicSize(Std.int(VIEW_W), FlxG.height);
+		glass.updateHitbox();
+		glass.blend = BlendMode.MULTIPLY;
+		add(glass);
 
-		#if MODS_ALLOWED
-		Achievements.reloadList();
-		#end
-		#end
-		
-		#if mobile
-		addVirtualPad('UP_DOWN', 'A_B_C');
-		#end
+		var frame = image('frame', 0, 0);
+		frame.scale.set(0.66, 0.66);
+		frame.updateHitbox();
+		frame.setPosition(-164, -150);
+		add(frame);
 
+		disc = image('disc', 0, 0);
+		disc.scale.set(0.61, 0.61);
+		disc.updateHitbox();
+		disc.setPosition(DISC_X - disc.width / 2, DISC_Y - disc.height / 2);
+		add(disc);
+
+		for (name in items)
+		{
+			var b = new FlxSprite();
+			b.frames = Paths.getSparrowAtlas('irida/menubuttons');
+			b.animation.addByPrefix('idle', name + '0', 24, true);
+			b.animation.addByPrefix('selected', name + '1', 24, true);
+			b.animation.play('idle');
+			b.antialiasing = ClientPrefs.data.antialiasing;
+			buttons.push(b);
+			add(b);
+		}
+
+		arrow = image('selectorarrow', 0, 0);
+		arrow.scale.set(0.46, 0.46);
+		arrow.updateHitbox();
+		arrow.setPosition(785 - arrow.width / 2, DISC_Y - arrow.height / 2);
+		add(arrow);
+
+		addSpikes('spikestop', false, 40);
+		addSpikes('spikesbottom', true, -40);
+
+		add(new FlxText(12, FlxG.height - 24, 0, 'Psych Engine v' + psychEngineVersion, 14));
+
+		creditsGroup = new FlxTypedGroup<FlxSprite>();
+		var cs = image('credits_screen', -18, 0);
+		cs.setGraphicSize(0, FlxG.height);
+		cs.updateHitbox();
+		creditsGroup.add(cs);
+		var ct = new FlxText(390, 170, 560, CREDITOS, 34);
+		ct.setFormat(Paths.font('vcr.ttf'), 34, FlxColor.WHITE, CENTER, OUTLINE, FlxColor.BLACK);
+		creditsGroup.add(ct);
+		creditsGroup.visible = false;
+		add(creditsGroup);
+
+		change(0, false);
+		updateWheel();
 		super.create();
-
-		FlxG.camera.follow(camFollow, null, 9);
 	}
 
-	var selectedSomethin:Bool = false;
+	function image(name:String, x:Float, y:Float):FlxSprite
+	{
+		var s = new FlxSprite(x, y).loadGraphic(Paths.image('irida/' + name));
+		s.antialiasing = ClientPrefs.data.antialiasing;
+		return s;
+	}
+
+	function addSpikes(name:String, bottom:Bool, speed:Float)
+	{
+		var s = new FlxBackdrop(Paths.image('irida/' + name), X);
+		s.scale.set(0.6, 0.6);
+		s.updateHitbox();
+		s.y = bottom ? FlxG.height - s.height : 0;
+		s.velocity.x = speed;
+		s.antialiasing = ClientPrefs.data.antialiasing;
+		add(s);
+	}
 
 	override function update(elapsed:Float)
 	{
-		if (FlxG.sound.music.volume < 0.8)
+		var ratio:Float = Math.min(1, elapsed * 10);
+		shown = FlxMath.lerp(shown, target, ratio);
+		staticFx.alpha = FlxMath.lerp(staticFx.alpha, 0.2, Math.min(1, elapsed * 5));
+
+		if (creditsGroup.visible)
 		{
-			FlxG.sound.music.volume += 0.5 * elapsed;
-			if (FreeplayState.vocals != null)
-				FreeplayState.vocals.volume += 0.5 * elapsed;
-		}
-
-		if (!selectedSomethin)
-		{
-			if (controls.UI_UP_P)
-				changeItem(-1);
-
-			if (controls.UI_DOWN_P)
-				changeItem(1);
-
-			if (controls.BACK)
+			var close:Bool = controls.BACK || controls.ACCEPT || FlxG.mouse.justReleased;
+			#if android
+			close = close || FlxG.android.justReleased.BACK;
+			#end
+			if (close)
 			{
-				selectedSomethin = true;
+				creditsGroup.visible = false;
+				confirmed = false;
+				FlxG.sound.play(Paths.sound('cancelMenu'));
+				FlxG.sound.playMusic(Paths.music('menu'));
+			}
+		}
+		else if (confirmed)
+			disc.angle += 900 * elapsed;
+		else
+		{
+			disc.angle = FlxMath.lerp(disc.angle, 0, ratio);
+
+			if (controls.UI_UP_P) change(-1);
+			if (controls.UI_DOWN_P) change(1);
+			if (FlxG.mouse.wheel != 0) change(FlxG.mouse.wheel > 0 ? -1 : 1);
+			if (controls.ACCEPT) confirm();
+			handlePointer();
+
+			var back:Bool = controls.BACK;
+			#if android
+			back = back || FlxG.android.justReleased.BACK;
+			#end
+			if (back && !confirmed)
+			{
+				confirmed = true;
 				FlxG.sound.play(Paths.sound('cancelMenu'));
 				MusicBeatState.switchState(new TitleState());
 			}
 
-			if (controls.ACCEPT)
+			#if desktop
+			if (controls.justPressed('debug_1'))
 			{
-				FlxG.sound.play(Paths.sound('confirmMenu'));
-				if (optionShit[curSelected] == 'donate')
-				{
-					CoolUtil.browserLoad('https://ninja-muffin24.itch.io/funkin');
-				}
-				else
-				{
-					selectedSomethin = true;
-
-					if (ClientPrefs.data.flashing)
-						FlxFlicker.flicker(magenta, 1.1, 0.15, false);
-
-					FlxFlicker.flicker(menuItems.members[curSelected], 1, 0.06, false, false, function(flick:FlxFlicker)
-					{
-						switch (optionShit[curSelected])
-						{
-							case 'story_mode':
-								MusicBeatState.switchState(new StoryMenuState());
-							case 'freeplay':
-								MusicBeatState.switchState(new FreeplayState());
-
-							#if MODS_ALLOWED
-							case 'mods':
-								MusicBeatState.switchState(new ModsMenuState());
-							#end
-
-							#if ACHIEVEMENTS_ALLOWED
-							case 'awards':
-								MusicBeatState.switchState(new AchievementsMenuState());
-							#end
-
-							case 'credits':
-								MusicBeatState.switchState(new CreditsState());
-							case 'options':
-								MusicBeatState.switchState(new OptionsState());
-								OptionsState.onPlayState = false;
-								if (PlayState.SONG != null)
-								{
-									PlayState.SONG.arrowSkin = null;
-									PlayState.SONG.splashSkin = null;
-									PlayState.stageUI = 'normal';
-								}
-						}
-					});
-
-					for (i in 0...menuItems.members.length)
-					{
-						if (i == curSelected)
-							continue;
-						FlxTween.tween(menuItems.members[i], {alpha: 0}, 0.4, {
-							ease: FlxEase.quadOut,
-							onComplete: function(twn:FlxTween)
-							{
-								menuItems.members[i].kill();
-							}
-						});
-					}
-				}
-			}
-			if (controls.justPressed('debug_1') #if mobile || virtualPad.getButton('buttonC').justPressed #end)
-			{
-				selectedSomethin = true;
+				confirmed = true;
 				MusicBeatState.switchState(new MasterEditorMenu());
 			}
+			#end
 		}
 
+		updateWheel();
 		super.update(elapsed);
 	}
 
-	function changeItem(huh:Int = 0)
+	function updateWheel()
 	{
-		FlxG.sound.play(Paths.sound('scrollMenu'));
-		menuItems.members[curSelected].animation.play('idle');
-		menuItems.members[curSelected].updateHitbox();
-		menuItems.members[curSelected].screenCenter(X);
+		var total:Int = items.length;
+		for (i in 0...total)
+		{
+			var d:Float = (i - shown) % total;
+			if (d < -total / 2) d += total;
+			if (d >= total / 2) d -= total;
 
-		curSelected += huh;
+			var rad:Float = d * STEP * Math.PI / 180;
+			var b = buttons[i];
+			var size:Float = 1 - Math.min(Math.abs(d), 1) * 0.25;
+			b.scale.set(size, size);
+			b.updateHitbox();
+			b.setPosition(DISC_X - Math.cos(rad) * RADIUS - b.width / 2, DISC_Y + Math.sin(rad) * RADIUS - b.height / 2);
+			b.angle = -d * STEP;
+		}
+	}
 
-		if (curSelected >= menuItems.length)
-			curSelected = 0;
-		if (curSelected < 0)
-			curSelected = menuItems.length - 1;
+	function change(dir:Int, sound:Bool = true)
+	{
+		target += dir;
+		curSelected = ((target % items.length) + items.length) % items.length;
 
-		menuItems.members[curSelected].animation.play('selected');
-		menuItems.members[curSelected].centerOffsets();
-		menuItems.members[curSelected].screenCenter(X);
+		for (i in 0...buttons.length)
+		{
+			buttons[i].animation.play(i == curSelected ? 'selected' : 'idle');
+		}
+		// computer e gallery não têm imagem: fica só a estática
+		for (id => s in previews)
+			s.visible = (id == items[curSelected]);
 
-		camFollow.setPosition(menuItems.members[curSelected].getGraphicMidpoint().x,
-			menuItems.members[curSelected].getGraphicMidpoint().y - (menuItems.length > 4 ? menuItems.length * 8 : 0));
+		disc.angle = -dir * STEP;
+		staticFx.alpha = 1;
+		if (sound) FlxG.sound.play(Paths.sound('scrollMenu'));
+	}
+
+	// toque no celular (ou mouse no PC)
+	function handlePointer()
+	{
+		#if FLX_TOUCH
+		for (t in FlxG.touches.list)
+			pointer(t.screenX, t.screenY, t.justPressed, t.justReleased);
+		#elseif FLX_MOUSE
+		pointer(FlxG.mouse.screenX, FlxG.mouse.screenY, FlxG.mouse.justPressed, FlxG.mouse.justReleased);
+		#end
+	}
+
+	function pointer(x:Float, y:Float, pressed:Bool, released:Bool)
+	{
+		if (confirmed) return;
+		if (pressed)
+		{
+			touchStartY = y;
+			swiped = false;
+		}
+		if (!released || swiped) return;
+
+		// deslizar para cima/baixo gira o disco
+		if (Math.abs(y - touchStartY) > 50)
+		{
+			swiped = true;
+			change(y < touchStartY ? 1 : -1);
+			return;
+		}
+
+		for (i in 0...buttons.length)
+		{
+			var mid = buttons[i].getMidpoint();
+			if (Math.abs(x - mid.x) < 140 && Math.abs(y - mid.y) < 60)
+			{
+				if (i == curSelected) confirm();
+				else
+				{
+					var diff:Int = (i - curSelected + items.length) % items.length;
+					if (diff > items.length / 2) diff -= items.length;
+					change(diff);
+				}
+				return;
+			}
+		}
+
+		// tocar na prévia ou na seta também confirma
+		if (x < VIEW_X + VIEW_W || (x > arrow.x && x < arrow.x + arrow.width && y > arrow.y && y < arrow.y + arrow.height))
+			confirm();
+	}
+
+	function confirm()
+	{
+		var choice:String = items[curSelected];
+		if (choice == 'gallery') // ainda sem tela
+		{
+			FlxG.sound.play(Paths.sound('cancelMenu'));
+			FlxG.camera.shake(0.005, 0.2);
+			return;
+		}
+
+		confirmed = true;
+		FlxG.sound.play(Paths.sound('confirm'));
+		FlxFlicker.flicker(buttons[curSelected], 1, 0.06, true);
+
+		new FlxTimer().start(1, function(_)
+		{
+			switch (choice)
+			{
+				case 'start':
+					Difficulty.resetList();
+					PlayState.SONG = Song.loadFromJson('irida', 'irida');
+					PlayState.isStoryMode = false;
+					PlayState.storyDifficulty = 1;
+					LoadingState.loadAndSwitchState(new PlayState());
+				case 'computer':
+					MusicBeatState.switchState(new FreeplayState());
+				case 'credits':
+					creditsGroup.visible = true;
+					FlxG.sound.playMusic(Paths.music('credits'));
+				case 'options':
+					OptionsState.onPlayState = false;
+					if (PlayState.SONG != null)
+					{
+						PlayState.SONG.arrowSkin = null;
+						PlayState.SONG.splashSkin = null;
+						PlayState.stageUI = 'normal';
+					}
+					MusicBeatState.switchState(new OptionsState());
+			}
+		});
 	}
 }
